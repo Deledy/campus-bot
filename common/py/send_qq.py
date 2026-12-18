@@ -275,15 +275,17 @@ def upload_group_file(
     file_path: str | Path,
     bot: str = bots.DEFAULT_BOT,
     timeout: int = 60,
+    file_type: int = 4,
 ) -> dict:
-    """上传文件到群，返回 {file_uuid, file_info, ttl}（file_type=4 表示文件）。
+    """上传富媒体到群，返回 {file_uuid, file_info, ttl}。
 
+    file_type：1=图片，2=视频，3=语音，4=文件（默认文件）。
     QQ 的富媒体接口要求先上传拿 file_info，再用 msg_type=7 发送。
     srv_send_msg=False 时不占用主动消息频次，由调用方决定怎么发。
     """
     path = Path(file_path)
     body = {
-        "file_type": 4,
+        "file_type": file_type,
         "file_data": base64.b64encode(path.read_bytes()).decode("ascii"),
         "file_name": path.name,  # 不带文件名会显示「未命名」
         "srv_send_msg": False,
@@ -349,6 +351,47 @@ def send_group_file(
             continue
         raise RuntimeError(f"文件发送失败 {resp.status_code}: {resp.text[:300]}")
     raise RuntimeError("文件发送失败：token 刷新后仍然鉴权不通过")
+
+
+def send_group_image(
+    group_openid: str,
+    image_path: str | Path,
+    bot: str = bots.DEFAULT_BOT,
+    msg_id: str | None = None,
+    msg_seq: int = 1,
+    content: str = "",
+    timeout: int = 30,
+) -> dict:
+    """把本地图片作为富媒体消息发到群（file_type=1 上传 + msg_type=7 发送）。
+
+    和发文件一样先上传换 file_info 再发送；msg_id 非空时走被动回复。
+    """
+    upload = upload_group_file(group_openid, image_path, bot=bot, file_type=1)
+    body = {
+        "msg_type": 7,
+        "content": content,
+        "media": {"file_info": upload["file_info"]},
+    }
+    if msg_id:
+        body.update({"msg_id": msg_id, "msg_seq": msg_seq})
+
+    for attempt in (1, 2):
+        resp = requests.post(
+            f"{API}/v2/groups/{group_openid}/messages",
+            headers={"Authorization": f"QQBot {bots.get_token(bot, force=attempt == 2)}",
+                     "Content-Type": "application/json"},
+            json=body,
+            timeout=timeout,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            log(f"图片发送成功 message_id={data.get('id', '?')}")
+            return data
+        if resp.status_code in (401, 403) and attempt == 1:
+            log(f"图片发送鉴权失败（{resp.status_code}），刷新 token 重试")
+            continue
+        raise RuntimeError(f"图片发送失败 {resp.status_code}: {resp.text[:300]}")
+    raise RuntimeError("图片发送失败：token 刷新后仍然鉴权不通过")
 
 
 def send_message(

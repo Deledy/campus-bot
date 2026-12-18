@@ -49,6 +49,49 @@ QQ 开放平台需已订阅群聊消息事件（与 reader 相同的 `1 << 25`�
 .venv\Scripts\python.exe menu\scripts\serve_menu.py --preview
 ```
 
+### 每日食谱 AI 海报
+
+每天 09:50 的推送**只发 AI 生成的食谱海报（1~2 张）**，图里包含午餐/晚餐/明日早餐/返校晚餐全部文字。
+菜品总数超过 `split_threshold`（默认 10）时会自动拆成两张：
+第 1 张「今日食谱」= 午餐 + 晚餐（+ 返校晚餐），第 2 张「明日早餐」= 明日早餐 + 每日标配。
+生图失败、未启用或发图失败时，自动降级发送原来的文字食谱：
+
+- 画幅为 2:3 竖版长图（`image.size: "1024*1536"`，已实测 `qwen-image-3.0` 支持）
+- 接口在 `config.yaml` 的 `image` 段切换：
+  - `style: dashscope`（当前）：阿里云百炼 `qwen-image-3.0`，`POST {endpoint}`，
+    `input.messages[0].content[0].text` 传提示词，`parameters.prompt_extend` 控制自动扩写；
+    失败自动重试 1 次
+  - `style: openai`：OpenAI 兼容中转站 `POST {base_url}/images/generations`
+    （返回 `url` 或 `b64_json` 都支持）
+- 提示词由五段拼成（都在 `menu/scripts/gen_menu_image.py`）：
+  1. 固定风格模板 `STYLE_TEMPLATE`：手绘版式 + **菜品写实美食摄影风**，每天不变
+  2. 今日配色 `pick_palette()`：按当天正餐（午餐/晚餐/返校晚餐，不含早餐）菜品关键词投票选出
+     （番茄红 / 蜜桃粉 / 浅海蓝 / 麦色焦糖 / 鼠尾草绿 / 暖橙），只换主色点缀色，版式画风不变
+  3. **分区排布** `plan_pages()` / `_layout_hint()`：按每区菜数给出固定网格
+     （4 道 2×2、5 道 3+2、6 道 3×2…），正餐大图、明日早餐小图；主食多的拥挤日自动拆两张
+  4. 菜品外观参考 `DISH_HINTS` 词典：菜名 → 一句外观描述，帮模型把菜画准；
+     已覆盖腾讯文档全部历史菜名，新菜画得不对就往词典前面补一条
+  5. 当天食谱文字：和文字推送同口径，馒头/花卷/蒸鸡蛋折叠到底部「每日标配」一行；
+     一菜一图不合并/不漏画、标题日期、每日标配不配图都写进了固定模板
+- 出图后用 Pillow（`requirements.txt` 已加，服务器也要装）按 `jpeg_quality: 88` 压成 JPG
+- Key 放 `.env` 的 `IMAGE_API_KEY`（留空回退 `LLM_API_KEY`）
+- 图片按日期缓存在 `menu/data/<机器人键名>/images/`：
+  单页 `<日期>.jpg`；拆两页 `<日期>-main.jpg` 和 `<日期>-breakfast.jpg`。同一天不重复生成，
+  `--force` 才重新生成；数据变化导致页数变化时会自动清理旧页文件
+- 手动生成（**只存本地，不发群**）：
+
+```bash
+# 只打印完整提示词，不调接口
+.venv\Scripts\python.exe menu\scripts\gen_menu_image.py 2026-12-18 --preview
+
+# 真正调用生图接口，图片存 menu/data/menu/images/
+.venv\Scripts\python.exe menu\scripts\gen_menu_image.py 2026-12-18
+.venv\Scripts\python.exe menu\scripts\gen_menu_image.py 2026-12-18 --force
+```
+
+> 群里试发请用 `run_daily.py 2026-12-18 --test`（真发但不记状态），且先确认成图效果。
+> `run_daily.py --preview` 会打印降级文字、海报文字、今日配色和配图缓存状态（不发图）。
+
 ---
 
 ## 机器人（可配置多个）
@@ -200,7 +243,8 @@ tail -f /opt/campus-bot/logs/reader.log
 | 脚本 | 干什么 | 谁用 |
 |---|---|---|
 | `menu/scripts/save_menu.py` | **JSON → 腾讯文档**，含硬校验 | WorkBuddy 读完图后调用 |
-| `menu/scripts/run_daily.py` | **腾讯文档 → QQ 群**（`handler: menu` 的机器人） | 服务器按 `schedule` |
+| `menu/scripts/run_daily.py` | **腾讯文档 → QQ 群**（`handler: menu` 的机器人，含 AI 海报） | 服务器按 `schedule` |
+| `menu/scripts/gen_menu_image.py` | **当日食谱 → AI 海报**（只存本地 / 被 run_daily 调用） | 手动或每日推送 |
 | `menu/scripts/serve_menu.py` | **群里 @ → 回传本周完整食谱**（含 emoji，常驻） | 服务器 systemd |
 | `common/scripts/run_text.py` | **文本 → QQ 群**（任意 `handler: text` 的机器人） | 手动，或按 `schedule` |
 | `common/scripts/check_setup.py` | 全链路自检，告诉你缺什么 | 出问题时 |

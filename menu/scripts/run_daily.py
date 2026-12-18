@@ -26,7 +26,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "common" / "py"))
 import bots  # noqa: E402
 from common import MENU_DATA_DIR, load_config, load_env, log, read_json, today, write_json  # noqa: E402
-from send_qq import build_message, send_message  # noqa: E402
+from gen_menu_image import find_cached, generate_posters, pick_palette, plan_pages, poster_text  # noqa: E402
+from send_qq import build_message, send_group_image, send_message  # noqa: E402
 
 # 返校晚餐最多往后找几天（覆盖国庆这类长假后返校）
 RESUME_LOOKAHEAD = 8
@@ -152,10 +153,37 @@ def main() -> int:
         return 0
 
     if preview:
-        log("预览内容：\n" + "-" * 40 + f"\n{content}\n" + "-" * 40)
+        log("降级文字内容（生图失败时发这个）：\n" + "-" * 40 + f"\n{content}\n" + "-" * 40)
+        log("海报要呈现的文字：\n" + "-" * 40 + f"\n{poster_text(day, next_breakfast, resume)}\n" + "-" * 40)
+        label, _palette = pick_palette(day, next_breakfast, resume)
+        log(f"今日配色：{label}")
+        pages = plan_pages(day, next_breakfast, resume)
+        for idx, page in enumerate(pages, 1):
+            cached = find_cached(bot, target, page["key"])
+            state_text = f"已有缓存 {cached}" if cached else "无缓存（正式发送时会生成）"
+            log(f"配图 {idx}/{len(pages)}（{page['title']}）：{state_text}")
         return 0
 
-    send_message(content, dry_run=cfg["send"].get("dry_run"), bot=bot)
+    dry_run = cfg["send"].get("dry_run")
+    image_paths: list[Path] = []
+    image_sent = False
+    if dry_run:
+        send_message(content, dry_run=True, bot=bot)
+        log("[dry-run] 不生成也不发送配图")
+    else:
+        # 正常只发海报图（拥挤日会拆成 2 张，按顺序发）；生图失败 / 未启用 / 发图失败 → 降级发文字
+        image_paths = generate_posters(day, next_breakfast, resume, bot=bot, force=force)
+        if image_paths:
+            try:
+                for image_path in image_paths:
+                    send_group_image(bots.get_bot(bot).group_openid, image_path, bot=bot)
+                image_sent = True
+            except Exception as exc:  # noqa: BLE001
+                log(f"发送食谱配图失败（{exc}）→ 降级发送文字")
+        if not image_sent:
+            if not image_paths:
+                log("未能生成配图（生图失败或未启用）→ 降级发送文字食谱")
+            send_message(content, dry_run=False, bot=bot)
 
     if test_mode:
         log("[test] 已发送但不记状态，定时任务到时仍会正常发")
@@ -166,6 +194,7 @@ def main() -> int:
         "at": dt.datetime.now().isoformat(timespec="seconds"),
         "with_next_breakfast": bool(next_breakfast),
         "with_resume_dinner": (resume or {}).get("date"),
+        "with_image": bool(image_sent),
     }
     write_json(state_path, state)
     log("完成")
