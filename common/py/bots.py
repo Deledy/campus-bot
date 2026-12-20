@@ -157,6 +157,11 @@ def bot_schedule(name: str) -> str:
     return str(bot_config(name).get("schedule") or "").strip()
 
 
+def bot_prepare_schedule(name: str) -> str:
+    """menu 机器人提前生成海报缓存的时间（HH:MM）；空字符串表示不预生成。"""
+    return str(bot_config(name).get("prepare_schedule") or "").strip()
+
+
 def bot_listen(name: str) -> bool:
     """这个机器人是否常驻监听群 @。
 

@@ -1,4 +1,6 @@
-"""把当天食谱生成 AI 海报（1~2 张），供 run_daily.py 每日推送时附带发送。
+"""把当天食谱生成一张 AI 海报，供 run_daily.py 每日推送时附带发送。
+
+所有分区固定在同一个画幅里，不再拆分；每道菜图片的大小、字号和间距按全海报菜品总数动态缩放。
 
 支持两种生图接口（config.yaml 的 image.style 切换）：
   dashscope —— 阿里云百炼多模态生图（qwen-image）：
@@ -16,6 +18,7 @@ base_url / Key 留空时回退到 LLM_BASE_URL / LLM_API_KEY。
   · 版式、字体、背景、菜品写实规范固定不变，保证每天出图风格统一
   · 今日配色按当天菜品关键词从 PALETTE_RULES 里选，只换点缀色/主色
   · 菜名 → 外观描述在 DISH_HINTS 词典里维护，帮助模型把菜画准
+  · 版式按全海报总菜数分档：菜少图大、菜多图小，始终单张不拆分
   · 生图成功后按 jpeg_quality 压成 JPG（0 = 不压缩）
 
 图片按日期缓存在 menu/data/<bot>/images/<日期>.<扩展名>，同一天不重复花钱；
@@ -54,7 +57,7 @@ RESUME_LOOKAHEAD = 8
 # ── 固定风格模板 ──────────────────────────────────────────────
 # 每次生图都原样带上这一段，只替换 {{title}} / {{date_line}} / {{palette}} /
 # {{layout_hint}} / {{dish_notes}} / {{recipe}}。要调整整体风格只改这里。
-STYLE_TEMPLATE = """一张竖版中文校园每日食谱海报，2:3 竖版长图（竖构图），奶油米白色纸张纹理背景；海报版式、标题和分区卡片是清爽的手绘风格，菜品图片是写实美食摄影风格；整体暖色柔光、干净整洁、留白充足。
+STYLE_TEMPLATE = """一张竖版中文校园每日食谱海报（整张海报只有这一张，禁止分页、禁止拆成两张），2:3 竖版长图（竖构图），奶油米白色纸张纹理背景；海报版式、标题和分区卡片是清爽的手绘风格，菜品图片是写实美食摄影风格；整体暖色柔光、干净整洁；菜品少时留白充足，菜品多时紧凑但完整清晰。
 
 【海报标题与日期（逐字呈现）】
 标题：{{title}}
@@ -67,8 +70,8 @@ STYLE_TEMPLATE = """一张竖版中文校园每日食谱海报，2:3 竖版长�
 【固定版式（每次不变）】
 1. 顶部：居中是手写感粗体大标题「{{title}}」，下面紧跟一行日期「{{date_line}}」；标题两侧用细线条和小餐具图案装饰。
 2. 中间：按餐次自上而下分为若干分区，每个分区用暖色圆角卡片作小标题，只写【食谱文字】里该餐次的名称（该餐次自带日期的，把日期写在同一行、不要换行），分区之间用细线或留白隔开。
-3. 每个分区的列数、行数和图片大小严格按下方【分区排布】执行：正餐（午餐/晚餐/周日晚餐）用大图，明日早餐用小图（图片更小、更紧凑）；分区多或菜品多时自动缩小字号与间距，保证全部分区完整放进画面，不裁切、不遗漏。
-4. 每道菜都由「菜名文字 + 一幅写实美食图」组成，菜名清晰写在对应图片下方。严格一菜一图：食谱里列出的每道菜都要有自己单独的图片和菜名，不合并、不漏画、不重复；同一道菜在不同餐次出现时也要各自单独画一份；不得出现只有菜名没有图片的孤立文字。
+3. 每个分区的列数、行数、菜品图片大小、字号和间距，严格按下方【分区排布】中给出的「全海报总菜数档位」和每区行列执行：总菜数越少，每道菜的图片越大、字号越大、留白越多；总菜数越多，每道菜的图片越小、字号越小、间距越紧凑。所有分区按同一档位统一缩放，不再固定某一餐大图、某一餐小图。
+4. 所有分区必须全部放进这一张海报，不得分成多张、不得省略、不重叠、不裁切、不超出画布。每道菜都由「菜名文字 + 一幅写实美食图」组成，菜名清晰写在对应图片下方。严格一菜一图：食谱里列出的每道菜都要有自己单独的图片和菜名，不合并、不漏画、不重复；同一道菜在不同餐次出现时也要各自单独画一份；不得出现只有菜名没有图片的孤立文字。图片变小时菜名文字仍必须完整、清晰可读。
 5. 如果食谱文字最后有「每日标配：…」一行，用一行小字写在底部装饰上方，只写文字、不配图。
 6. 底部留白处可点缀一两个简单的碗、勺子、叶子小图案，不写其他文字。
 
@@ -407,121 +410,71 @@ def pick_palette(
     return best, desc
 
 
-def _grid_hint(n: int) -> str:
-    """按菜数给出明确的行列布局，避免 5 道菜排成 2+2+1 出现孤行。"""
-    if n <= 1:
-        return "1 列 1 行"
-    if n == 2:
-        return "2 列 1 行"
-    if n == 3:
-        return "3 列 1 行"
-    if n == 4:
-        return "2 列 × 2 行"
-    if n == 5:
-        return "第一行 3 个、第二行 2 个居中（两行）"
-    if n == 6:
-        return "3 列 × 2 行"
-    if n == 7:
-        return "第一行 4 个、第二行 3 个居中（两行）"
-    return "每行 4 列排布，最后一行居中"
+# 全海报菜品总数 → 图片尺寸档位：(总菜数上限, 档位名, 每行最多几张, 单张图片宽度占比, 字号与间距)
+DENSITY_TIERS: tuple[tuple[int | None, str, int, str, str], ...] = (
+    (5, "宽松大图档", 3, "约分区宽度的 30%～35%", "字号大、分区内边距宽松、留白充足"),
+    (9, "标准中图档", 3, "约分区宽度的 22%～26%", "字号中等、留白适中"),
+    (13, "紧凑小图档", 4, "约分区宽度的 17%～20%", "字号偏小但清晰、间距收紧"),
+    (None, "超紧凑小图档", 5, "约分区宽度的 13%～16%", "最小可读字号、间距压到最小但仍清晰"),
+)
+
+
+def _density_tier(total: int) -> dict:
+    for max_total, label, max_cols, ratio, hint in DENSITY_TIERS:
+        if max_total is None or total <= max_total:
+            return {
+                "label": label,
+                "max_cols": max_cols,
+                "ratio": ratio,
+                "hint": hint,
+            }
+    raise AssertionError("DENSITY_TIERS 缺少兜底档位")
+
+
+def _grid_hint(n: int, max_cols: int = 4) -> str:
+    """按该分区菜数和每行上限给出均衡行列，避免末行只剩 1 个孤立菜。"""
+    if n <= 0:
+        return "无"
+    cols = min(n, max_cols)
+    rows = (n + cols - 1) // cols
+    if rows == 1:
+        return f"{cols} 列 1 行"
+    base, extra = divmod(n, rows)
+    row_sizes = [base + (1 if i < extra else 0) for i in range(rows)]
+    if len(set(row_sizes)) == 1:
+        return f"{row_sizes[0]} 列 × {rows} 行（每行 {row_sizes[0]} 个）"
+    parts = "、".join(f"第 {i + 1} 行 {count} 个" for i, count in enumerate(row_sizes))
+    return f"分 {rows} 行居中排布（{parts}）"
 
 
 def _layout_hint(page: dict) -> str:
-    lines = []
+    total = sum(len(items) for _label, items in page["sections"])
+    tier = _density_tier(total)
+    lines = [
+        f"- 全海报共 {total} 道菜 → 采用「{tier['label']}」："
+        f"每道菜图片宽度{tier['ratio']}，每行最多 {tier['max_cols']} 张；{tier['hint']}"
+    ]
     for label, items in page["sections"]:
-        compact = label.startswith("明日早餐")
-        kind = "小图" if compact else "大图"
-        lines.append(f"- {label}（{len(items)} 道，{kind}）：{_grid_hint(len(items))}")
+        if items:
+            lines.append(
+                f"- {label}（{len(items)} 道）：{_grid_hint(len(items), tier['max_cols'])}"
+            )
     if page.get("folded"):
         lines.append("- 每日标配：底部一行小字，不配图")
     return "\n".join(lines)
 
 
-def _split_threshold() -> int:
-    raw = image_config().get("split_threshold", 10)
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return 10
-
-
 def plan_pages(
     day: dict, next_day: dict | None = None, resume: dict | None = None
 ) -> list[dict]:
-    """把当天海报拆成 1~2 页。
-
-    菜品总数 > split_threshold（默认 10）且含明日早餐时拆成两张：
-      第 1 张「今日食谱」= 午餐 + 晚餐（+ 返校晚餐）
-      第 2 张「明日早餐」= 明日早餐 + 每日标配
-    菜品数不超阈值时只出 1 张。
-    """
+    """始终返回单页：所有分区放在同一张海报中，不再拆分。"""
     sections, notes, folded = _poster_sections(day, next_day, resume)
     month, dom, weekday = _day_label(day)
-    title = "今日食谱"
-    date_line = f"{month}月{dom}日 {weekday}"
-    total = sum(len(items) for _label, items in sections)
-    threshold = _split_threshold()
-
-    if threshold > 0 and total > threshold and len(sections) >= 2:
-        breakfast = [s for s in sections if s[0].startswith("明日早餐")]
-        others = [s for s in sections if not s[0].startswith("明日早餐")]
-        if breakfast and others:
-            b_label, b_items = breakfast[0]
-            b_date = b_label.replace("明日早餐", "", 1).strip()
-            return [
-                {
-                    "key": "main",
-                    "title": title,
-                    "date_line": date_line,
-                    "sections": others,
-                    "notes": notes,
-                    "folded": [],
-                },
-                {
-                    "key": "breakfast",
-                    "title": "明日早餐",
-                    "date_line": b_date,
-                    "sections": [("明日早餐", b_items)],
-                    "notes": [],
-                    "folded": folded,
-                },
-            ]
-        # 没有明日早餐的拥挤日：按菜品数对半分
-        half = total / 2
-        part1: list[tuple[str, list[str]]] = []
-        part2: list[tuple[str, list[str]]] = []
-        count = 0
-        for section in sections:
-            if count < half:
-                part1.append(section)
-            else:
-                part2.append(section)
-            count += len(section[1])
-        if part1 and part2:
-            return [
-                {
-                    "key": "part1",
-                    "title": title,
-                    "date_line": date_line,
-                    "sections": part1,
-                    "notes": notes,
-                    "folded": [],
-                },
-                {
-                    "key": "part2",
-                    "title": title,
-                    "date_line": date_line,
-                    "sections": part2,
-                    "notes": [],
-                    "folded": folded,
-                },
-            ]
-
     return [
         {
             "key": "",
-            "title": title,
-            "date_line": date_line,
+            "title": "今日食谱",
+            "date_line": f"{month}月{dom}日 {weekday}",
             "sections": sections,
             "notes": notes,
             "folded": folded,
@@ -567,21 +520,16 @@ def poster_prompts(
 
 
 def poster_prompt(day: dict, next_day: dict | None = None, resume: dict | None = None) -> str:
-    """第一张海报的提示词（调试/兼容用）；要看全部页请用 poster_prompts。"""
+    """当天唯一一张海报的提示词（调试/兼容用）。"""
     return poster_prompts(day, next_day, resume)[0]
 
 
 def poster_text(day: dict, next_day: dict | None = None, resume: dict | None = None) -> str:
-    """当天海报要呈现的全部文字（多页时按页分段），供预览/日志用。"""
-    pages = plan_pages(day, next_day, resume)
-    chunks: list[str] = []
-    for idx, page in enumerate(pages, 1):
-        head = f"{page['title']} {page['date_line']}"
-        if len(pages) > 1:
-            head = f"第{idx}张 · {head}"
-        body = _page_recipe_text(page)
-        chunks.append(f"{head}\n{body}" if body else head)
-    return "\n\n".join(chunks)
+    """当天海报要呈现的全部文字（单张海报），供预览/日志用。"""
+    page = plan_pages(day, next_day, resume)[0]
+    head = f"{page['title']} {page['date_line']}"
+    body = _page_recipe_text(page)
+    return f"{head}\n{body}" if body else head
 
 
 def images_dir(bot: str) -> Path:
@@ -589,7 +537,7 @@ def images_dir(bot: str) -> Path:
 
 
 def _file_stem(date: dt.date, key: str = "") -> str:
-    """单页：2026-12-17；拆页：2026-12-17-main / 2026-12-17-breakfast。"""
+    """单张海报固定用日期做文件名；保留 key 参数兼容旧调用。"""
     return f"{date.isoformat()}-{key}" if key else date.isoformat()
 
 
@@ -817,8 +765,7 @@ def _generate(
     for idx in missing:
         page = pages[idx]
         prompt = build_page_prompt(page, palette)
-        which = f"第 {idx + 1}/{len(pages)} 张（{page['title']}）"
-        log(f"调用生图接口（style={style}，model={model}，今日配色={label}）生成 {date} 海报{which}…")
+        log(f"调用生图接口（style={style}，model={model}，今日配色={label}）生成 {date} 海报（{page['title']}）…")
         raw = _call_with_retry(style, target, api_key, model, prompt, cfg)
 
         if quality > 0:
@@ -843,7 +790,7 @@ def _generate(
         log(f"配图已保存：{path}（{len(raw) // 1024} KB）")
         paths[idx] = path
 
-    # 清理同一天残留的旧页文件（比如数据改了，从拆两页变回单页）
+    # 清理同一天残留的旧文件（例如旧版本拆页产生的 -main / -breakfast 缓存）
     valid = {_file_stem(date, page["key"]) for page in pages}
     iso = date.isoformat()
     for leftover in folder.iterdir():
@@ -866,7 +813,7 @@ def generate_posters(
     force: bool = False,
     strict: bool = False,
 ) -> list[Path]:
-    """生成（或复用缓存的）当天全部海报，返回本地图片路径列表（按发送顺序）。
+    """生成（或复用缓存的）当天海报，返回本地图片路径列表（固定 1 张，保留列表接口）。
 
     strict=False 时任何失败只记日志并返回空列表，保证 run_daily 的文字推送不受影响；
     strict=True 时抛出异常，给手动脚本暴露错误原因。
@@ -888,7 +835,7 @@ def generate_poster(
     force: bool = False,
     strict: bool = False,
 ) -> Path | None:
-    """兼容旧调用：返回第一张海报路径；需要多张请用 generate_posters。"""
+    """兼容旧调用：返回当天海报路径。"""
     paths = generate_posters(day, next_day, resume, bot=bot, force=force, strict=strict)
     return paths[0] if paths else None
 

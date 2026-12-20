@@ -13,6 +13,8 @@
 #                text —— 把 common/inbox/<键名>/ 里最早一份 .txt/.md 发出去（common/scripts/run_text.py）
 #                reader —— 操前小读，生成 docx（reader/scripts/run_reader.py）
 #   schedule   服务器定时，24 小时制 "HH:MM"；留空 = 不定时，只能手动发
+#   prepare_schedule 仅 menu 用：提前生成海报缓存的时间（如 "09:45"）；
+#              到 schedule 点只复用缓存发送，缺图直接降级发文字，保证准时
 #   listen     是否常驻监听群 @。menu 配 true 后，@ 它会回传本周完整食谱；
 #              常驻与定时互不影响（同一机器人可同时有 service + timer）
 #   inbox      text 机器人的稿子目录（相对 common/），默认 common/inbox/<键名>
@@ -25,6 +27,7 @@ bots:
     label: "食谱机器人"
     handler: menu
     schedule: "09:50"
+    prepare_schedule: "09:45"  # 09:45 预生成海报缓存，09:50 直接复用发送，保持准时
     listen: true          # 群里 @ 它 → 回传本周完整食谱（menu/scripts/serve_menu.py）
     # 凭据按约定取名，实际值写进 .env
     appid_env: BOT_MENU_APPID
@@ -69,7 +72,7 @@ image:
   model: "qwen-image-3.0" # 生图模型名（也可在 .env 写 IMAGE_MODEL 覆盖）
   prompt_extend: true     # dashscope：是否让模型自动扩写提示词（想更严格贴合模板可设 false）
   size: "1024*1536"       # 2:3 竖版长图（已实测 qwen-image-3.0 支持）；留空 = 模型默认
-  split_threshold: 10     # 菜品总数超过这个数就拆成两张海报（正餐 + 明日早餐）；0 = 不拆
+  # 固定只生成 1 张海报，不再拆分；图片大小/字号/间距按全海报菜品总数在提示词里动态调整
   timeout: 180            # 生图接口超时（秒）
   jpeg_quality: 88        # 出图后压成 JPG 的质量（50~95）；0 = 不压缩保留原图
   response_format: ""     # 仅 style=openai 用；留空不传，由中转站决定

@@ -13,6 +13,8 @@
     python menu/scripts/run_daily.py --preview        # 只看不发
     python menu/scripts/run_daily.py 2026-10-23 --test   # 真发但不记状态（试发用这个，不影响定时任务）
     python menu/scripts/run_daily.py 2026-10-23 --force  # 已发过也强制重发
+    python menu/scripts/run_daily.py --generate-only     # 只预生成海报缓存（09:45 定时用，不发送不记状态）
+    python menu/scripts/run_daily.py --no-generate       # 只复用已有缓存发送（09:50 定时用），缺图直接发文字
 
 多个食谱机器人（比如老师群和学生群各一个）各自维护独立的发送状态：
 menu/data/<键名>/state.json。
@@ -110,6 +112,8 @@ def main() -> int:
         raise SystemExit(f"机器人「{bot}」的 handler 不是 menu，不能用 run_daily.py")
 
     preview = "--preview" in argv
+    prepare = "--generate-only" in argv
+    no_generate = "--no-generate" in argv
     args = [a for a in argv if not a.startswith("--")]
     target = dt.date.fromisoformat(args[0]) if args else today()
     force = "--force" in argv
@@ -164,6 +168,17 @@ def main() -> int:
             log(f"配图 {idx}/{len(pages)}（{page['title']}）：{state_text}")
         return 0
 
+    if prepare:
+        log("预生成模式：只生成海报缓存，不发送、不写状态")
+        image_paths = generate_posters(
+            day, next_breakfast, resume, bot=bot, force=force
+        )
+        if image_paths:
+            log("预生成完成：共 " + str(len(image_paths)) + " 张 → " + "、".join(str(p) for p in image_paths))
+        else:
+            log("预生成未产出配图（生图失败或未启用）→ 发送时会降级发文字")
+        return 0
+
     dry_run = cfg["send"].get("dry_run")
     image_paths: list[Path] = []
     image_sent = False
@@ -171,8 +186,16 @@ def main() -> int:
         send_message(content, dry_run=True, bot=bot)
         log("[dry-run] 不生成也不发送配图")
     else:
-        # 正常只发海报图（拥挤日会拆成 2 张，按顺序发）；生图失败 / 未启用 / 发图失败 → 降级发文字
-        image_paths = generate_posters(day, next_breakfast, resume, bot=bot, force=force)
+        # 固定单张海报：有预生成缓存直接复用；未启用预生成时才临时生图
+        if no_generate:
+            cached = find_cached(bot, target)
+            image_paths = [cached] if cached else []
+            if image_paths:
+                log(f"使用预生成配图：{image_paths[0]}")
+            else:
+                log(f"未找到 {target} 的预生成配图 → 直接降级发送文字")
+        else:
+            image_paths = generate_posters(day, next_breakfast, resume, bot=bot, force=force)
         if image_paths:
             try:
                 for image_path in image_paths:
@@ -181,7 +204,7 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001
                 log(f"发送食谱配图失败（{exc}）→ 降级发送文字")
         if not image_sent:
-            if not image_paths:
+            if not image_paths and not no_generate:
                 log("未能生成配图（生图失败或未启用）→ 降级发送文字食谱")
             send_message(content, dry_run=False, bot=bot)
 

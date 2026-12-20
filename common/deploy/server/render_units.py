@@ -31,7 +31,7 @@ DAEMON = {
 }
 
 SERVICE = """[Unit]
-Description=Campus bot 「{label}」({name}) -> QQ group
+Description=Campus bot 「{label}」({name}) {desc}
 After=network-online.target
 Wants=network-online.target
 
@@ -40,7 +40,7 @@ Type=oneshot
 User={user}
 WorkingDirectory={app_dir}
 Environment=PYTHONUNBUFFERED=1
-ExecStart={app_dir}/.venv/bin/python {app_dir}/{entry} --bot {name}
+ExecStart={app_dir}/.venv/bin/python {app_dir}/{entry} --bot {name}{extra_args}
 StandardOutput=append:{app_dir}/logs/{name}.log
 StandardError=append:{app_dir}/logs/{name}.log
 Restart=on-failure
@@ -68,7 +68,7 @@ WantedBy=multi-user.target
 """
 
 TIMER = """[Unit]
-Description=Daily {time} push for campus bot {name}
+Description={desc}
 
 [Timer]
 OnCalendar=*-*-* {time}:00
@@ -115,6 +115,17 @@ def main() -> int:
             raise SystemExit(
                 f"机器人「{name}」的 schedule={schedule!r} 不对，要写成 HH:MM（例如 09:50）"
             )
+        prepare_schedule = ""
+        if handler == "menu":
+            prepare_schedule = bots.bot_prepare_schedule(name)
+            if prepare_schedule and not VALID_TIME.match(prepare_schedule):
+                raise SystemExit(
+                    f"机器人「{name}」的 prepare_schedule={prepare_schedule!r} 不对，"
+                    "要写成 HH:MM（例如 09:45）"
+                )
+            if prepare_schedule and not (scheduled and schedule):
+                print(f"  {name}：prepare_schedule 需要非空 schedule，已忽略 {prepare_schedule!r}")
+                prepare_schedule = ""
         if daemon and schedule and not scheduled:
             print(f"  {name}：常驻服务不需要 schedule，已忽略 {schedule!r}")
             schedule = ""
@@ -135,12 +146,45 @@ def main() -> int:
             # 常驻和定时并存时，定时任务用独立的 <name>-push.service，
             # timer 文件名仍是 campus-bot-<name>.timer，管理习惯不变。
             push = f"{name}-push" if daemon else name
+            push_args = " --no-generate" if prepare_schedule else ""
             (out / f"campus-bot-{push}.service").write_text(
-                SERVICE.format(entry=scheduled, **common), encoding="utf-8"
+                SERVICE.format(
+                    desc="-> QQ group",
+                    extra_args=push_args,
+                    entry=scheduled,
+                    **common,
+                ),
+                encoding="utf-8",
             )
             if schedule:
                 (out / f"campus-bot-{name}.timer").write_text(
-                    TIMER.format(time=schedule, name=name, unit=push),
+                    TIMER.format(
+                        desc=f"Daily {schedule} push for campus bot {name}",
+                        time=schedule,
+                        unit=push,
+                    ),
+                    encoding="utf-8",
+                )
+            if prepare_schedule:
+                prep_unit = f"{name}-prepare"
+                (out / f"campus-bot-{prep_unit}.service").write_text(
+                    SERVICE.format(
+                        desc="pre-generate recipe poster",
+                        extra_args=" --generate-only",
+                        entry=scheduled,
+                        **common,
+                    ),
+                    encoding="utf-8",
+                )
+                (out / f"campus-bot-{prep_unit}.timer").write_text(
+                    TIMER.format(
+                        desc=(
+                            f"Pre-generate recipe poster at {prepare_schedule} "
+                            f"for campus bot {name}"
+                        ),
+                        time=prepare_schedule,
+                        unit=prep_unit,
+                    ),
                     encoding="utf-8",
                 )
 
@@ -156,6 +200,12 @@ def main() -> int:
             push = f"{name}-push" if daemon else name
             when = f" + timer {schedule}" if schedule else "（手动）"
             print(f"  campus-bot-{push}.service{when}")
+            prepare_schedule = bots.bot_prepare_schedule(name) if handler == "menu" else ""
+            if prepare_schedule and schedule:
+                print(
+                    f"  campus-bot-{name}-prepare.service + timer {prepare_schedule}"
+                    "（预生成海报）"
+                )
     return 0
 
 
